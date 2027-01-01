@@ -18,7 +18,14 @@ The architecture consists of several key components:
    - **Aspect Model**: A BERT-based model fine-tuned for aspect extraction from reviews. Identifies relevant snippets within the text related to specific attributes.
    - **Sentiment Classifier**: A DeBERTa-based model designed to classify the sentiment (positive/negative) of the extracted snippets.
 
-3. **Rolling Mean Calculation**:
+   - These two are the `classic` engine.
+
+3. **Decision model (`decider` engine, 0.4.0)**:
+   - Strands Decider v2 E2B, by the Strands Agents team at AWS, reads the whole review once and answers 16 questions: two about the film overall, and two about each of the seven attributes (is it talked about, and how good is it).
+   - The `LM6` rating comes from the two overall questions. Each review counts once. The attribute ratings are shown next to it and aren't added up to make it.
+   - The scale was fitted on reviews with critics' marks: see [evaluation.md](./evaluation.md).
+
+4. **Rolling Mean Calculation**:
    - Uses a rolling mean to update ratings as new reviews are added.
    - Incorporates a threshold to ignore insignificant changes.
    - If a previous aspect score was zero, a normal mean is applied instead of a rolling mean.
@@ -53,7 +60,10 @@ The architecture consists of several key components:
    - Contains utility functions for sentiment scoring, rolling mean calculations, and rating updates.
    - Functions like `get_sentiment_score`, `compute_overall_rating`, `rolling_mean_update`, and `get_rating` are implemented here.
 
-2. **entity.py**:
+2. **decider.py**:
+   - The questions for the decision model, the scale, and how reviews are combined.
+
+3. **entity.py**:
    - Defines the `Entity` class, which encapsulates the attributes, methods for rating calculations, and rating updates.
    - Provides the structure for how entities are initialized and rated.
 

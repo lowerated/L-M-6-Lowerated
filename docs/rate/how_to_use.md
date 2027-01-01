@@ -12,6 +12,13 @@ You can install these libraries using pip:
 
 ```bash
 pip install lowerated
+pip install "lowerated[decider]"   # optional: the more accurate local decision model, Python 3.11 or newer
+```
+
+When the decision model is installed, pass the film's title too, so a title such as "Misery" isn't read as an opinion:
+
+```python
+Entity("Movie").rate(reviews=reviews_list, title="Misery")
 ```
 
 ## Setup
@@ -19,11 +26,8 @@ pip install lowerated
 1. Import the necessary modules and classes:
 
 ```python
-from lowerated.rate import Entity
-from lowerated.rate.utils import entities, find_attributes
+from lowerated.rate.entity import Entity
 ```
-
-3. Define the `Entity` class with its methods.
 
 
 ## Usage
@@ -33,15 +37,14 @@ from lowerated.rate.utils import entities, find_attributes
 Get a list of available entities and their attributes:
 
 ```python
-entities = entities()
-print(entities)
+print(list(Entity.entities))
 ```
 
 To see a specific entity's attributes, use the code below:
 
 ```python
 entity_name = "Movie"
-attributes = find_attributes(entity_name)
+attributes = Entity.entities[entity_name]['attributes']
 print(attributes)
 ```
 

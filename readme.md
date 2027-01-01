@@ -64,6 +64,21 @@ We gather reviews from multiple critics and users. Our AI extracts information f
 
 Each attribute is given a percentage value from 0-100%, reflecting its presence in the movie.
 
+#### What reads the reviews
+
+LM6 has two engines:
+
+- **`decider`** reads the whole review with [Strands Decider v2 (E2B)](https://huggingface.co/StrandsAgents/strands-decider-E2B-gemma4-v2-2611), an open decision model made by the Strands Agents team at AWS. We didn't make or train that model. LM6 chooses the questions, turns the answers into the 0 to 10 scale critics use, and combines the reviews.
+- **`classic`** uses LM6's own two models: one finds the sentences about each attribute, the other says whether they are good or bad.
+
+On 303 held-back reviews by critics who also gave a mark, `decider` agreed with the critics' order at 0.85 and `classic` at 0.74, where 1 is perfect. The full results are in [How well does LM6 read a review?](./docs/rate/evaluation.md)
+
+Films use `decider` when it is installed. Everything else uses `classic`. You can choose one yourself:
+
+```python
+Entity("Movie", engine="classic")
+```
+
 We have identified key attributes for multiple entities, detailed in the listed [Entities & Attributes](./docs/rate/entities_attributes.md).
 
 ## How do I use it?
@@ -82,16 +97,19 @@ You can install these libraries using pip:
 pip install lowerated
 ```
 
+For the most accurate film ratings, install the decision model as well. It needs Python 3.11 or newer and about 10 GB of disk space, and it runs on your own computer:
+
+```bash
+pip install "lowerated[decider]"
+```
+
 ## Setup
 
 1. Import the necessary modules and classes:
 
 ```python
-from lowerated.rate import Entity
-from lowerated.rate.utils import entities, find_attributes
+from lowerated.rate.entity import Entity
 ```
-
-2. Define the `Entity` class with its methods.
 
 ## Usage
 
@@ -100,15 +118,14 @@ from lowerated.rate.utils import entities, find_attributes
 Get a list of available entities and their attributes:
 
 ```python
-entities = entities()
-print(entities)
+print(list(Entity.entities))
 ```
 
 To see a specific entity's attributes, use the code below:
 
 ```python
 entity_name = "Movie"
-attributes = find_attributes(entity_name)
+attributes = Entity.entities[entity_name]['attributes']
 print(attributes)
 ```
 
@@ -151,6 +168,10 @@ download_link = "https://example.com/reviews.xlsx"  # Can be .csv, .xlsx, or .tx
 rating = movie_entity.rate(download_link=download_link)
 print(rating)
 ```
+
+### Credits
+
+The `decider` engine uses Strands Decider by the Strands Agents team at AWS (Apache 2.0), which is derived from Google's gemma-4-E2B-it (Apache 2.0). See [NOTICE](./NOTICE). Lowerated isn't affiliated with or endorsed by AWS or Google.
 
 ### License
 
