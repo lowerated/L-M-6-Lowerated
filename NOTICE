@@ -1,0 +1,13 @@
+Lowerated
+Copyright 2024 FACT-RATED MEDIA (PVT-LTD)
+
+The optional "decider" engine downloads and runs the following. None of it is included in this package.
+
+Strands Decider (software), by the Strands Agents project at AWS
+  https://github.com/strands-agents/strands-decider, Apache License 2.0
+Strands Decider v2 E2B (model weights)
+  https://huggingface.co/StrandsAgents/strands-decider-E2B-gemma4-v2-2611, Apache License 2.0
+  Derived from google/gemma-4-E2B-it, Apache License 2.0
+  Gemma is a trademark of Google LLC.
+
+Lowerated is not affiliated with, or endorsed by, Amazon Web Services or Google.

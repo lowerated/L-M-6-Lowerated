@@ -32,23 +32,23 @@ def test_a_bad_review_scores_low():
 
 
 def test_good_and_bad_films_come_apart():
-    film = Entity("Movie")
+    film = Entity("Movie", engine="classic")
     assert film.rate(reviews=[BAD])["LM6"] < 5 < film.rate(reviews=[GOOD])["LM6"]
 
 
 def test_every_review_counts_once():
     long_bad = " ".join([BAD] * 9)
-    assert Entity("Movie").rate(reviews=[long_bad, GOOD])["Story"] == pytest.approx(5)
+    assert Entity("Movie", engine="classic").rate(reviews=[long_bad, GOOD])["Story"] == pytest.approx(5)
 
 
 def test_a_part_nobody_mentions_is_left_out():
-    rating = Entity("Movie").rate(reviews=[GOOD])
+    rating = Entity("Movie", engine="classic").rate(reviews=[GOOD])
     assert rating["Cinematography"] == 0 and rating["LM6"] == pytest.approx(rating["Story"])
 
 
 def test_update_keeps_the_old_rating_and_moves_towards_the_new_review():
-    old = Entity("Movie").rate(reviews=[GOOD])
-    new = Entity("Movie").update_rating(new_review=BAD, current_ratings=old, count=1)
+    old = Entity("Movie", engine="classic").rate(reviews=[GOOD])
+    new = Entity("Movie", engine="classic").update_rating(new_review=BAD, current_ratings=old, count=1)
     assert new["Story"] == pytest.approx(5) and old["Story"] == pytest.approx(9)
 
 

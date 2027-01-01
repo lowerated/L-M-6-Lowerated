@@ -32,6 +32,8 @@ setup(
         'selenium',
     ],
     extras_require={
+        # the local decision model; its library needs Python 3.11 or newer
+        'decider': ['strands-decider>=0.6,<0.7; python_version >= "3.11"'],
         'test': ['pytest'],
     },
     dependency_links=[],

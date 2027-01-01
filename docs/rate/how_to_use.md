@@ -12,6 +12,13 @@ You can install these libraries using pip:
 
 ```bash
 pip install lowerated
+pip install "lowerated[decider]"   # optional: the more accurate local decision model, Python 3.11 or newer
+```
+
+When the decision model is installed, pass the film's title too, so a title such as "Misery" isn't read as an opinion:
+
+```python
+Entity("Movie").rate(reviews=reviews_list, title="Misery")
 ```
 
 ## Setup
