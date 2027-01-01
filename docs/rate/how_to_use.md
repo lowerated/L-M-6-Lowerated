@@ -19,11 +19,8 @@ pip install lowerated
 1. Import the necessary modules and classes:
 
 ```python
-from lowerated.rate import Entity
-from lowerated.rate.utils import entities, find_attributes
+from lowerated.rate.entity import Entity
 ```
-
-3. Define the `Entity` class with its methods.
 
 
 ## Usage
@@ -33,15 +30,14 @@ from lowerated.rate.utils import entities, find_attributes
 Get a list of available entities and their attributes:
 
 ```python
-entities = entities()
-print(entities)
+print(list(Entity.entities))
 ```
 
 To see a specific entity's attributes, use the code below:
 
 ```python
 entity_name = "Movie"
-attributes = find_attributes(entity_name)
+attributes = Entity.entities[entity_name]['attributes']
 print(attributes)
 ```
 

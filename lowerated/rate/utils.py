@@ -5,19 +5,30 @@ from nltk.tokenize import sent_tokenize
 from typing import Dict, List
 from tqdm import tqdm
 import re
+from functools import lru_cache
 
-# Load models and tokenizer
-aspect_model = BertForTokenClassification.from_pretrained('Lowerated/lm6-movie-aspect-extraction-bert')
-aspect_tokenizer = BertTokenizer.from_pretrained('Lowerated/lm6-movie-aspect-extraction-bert')
+def _pick_device() -> str:
+    """The fastest device this machine has: an NVIDIA GPU, Apple's GPU, or the CPU."""
+    if torch.cuda.is_available():
+        return 'cuda'
+    if torch.backends.mps.is_available():
+        return 'mps'
+    return 'cpu'
 
-# Check if GPU is available and set device accordingly
-device = 0 if torch.cuda.is_available() else -1  # device=0 for GPU, device=-1 for CPU
+device = _pick_device()
 
-# Move the aspect model to GPU if available
-aspect_model.to('cuda' if device == 0 else 'cpu')
+# The models load the first time they are needed, so importing the package stays quick.
+@lru_cache(maxsize=1)
+def load_aspect_model():
+    """The model that finds which words of a sentence are about a part of the film."""
+    name = 'Lowerated/lm6-movie-aspect-extraction-bert'
+    return (BertForTokenClassification.from_pretrained(name).to(device).eval(),
+            BertTokenizer.from_pretrained(name))
 
-# Initialize the sentiment classifier pipeline with the correct device
-sentiment_classifier = pipeline("zero-shot-classification", model="Lowerated/lm6-deberta-v3-topic-sentiment", device=device)
+@lru_cache(maxsize=1)
+def load_sentiment_classifier():
+    """The model that says whether a sentence calls a part of the film good or bad."""
+    return pipeline("zero-shot-classification", model="Lowerated/lm6-deberta-v3-topic-sentiment", device=device)
 
 # Define the label mapping
 label_columns = ['Cinematography', 'Direction', 'Story', 'Characters', 'Production Design', 'Unique Concept', 'Emotions']
@@ -35,6 +46,11 @@ def get_weights(entity: str, entity_data: Dict) -> Dict[str, float]:
         Dict[str, float]: A dictionary of attribute weights for the entity.
     """
     return entity_data.get(entity, {}).get('weights', {label: 1 for label in label_columns})
+
+def entity_weights(entity: str, attributes: List[str], entity_data: Dict) -> Dict[str, float]:
+    """The weight of each attribute asked for: the entity's own where it has one, otherwise 1."""
+    known = entity_data.get(entity, {}).get('weights', {})
+    return {attribute: known.get(attribute, 1) for attribute in attributes}
 
 def rolling_mean_update(current_mean: float, new_value: float, count: int) -> float:
     """
@@ -123,8 +139,6 @@ def fix_special_characters(snippet):
     return snippet
 
 def predict_snippet(review, aspect, model, tokenizer, max_len=512):
-    model.eval()
-
     # Tokenize the input and move tensors to the correct device
     inputs = tokenizer.encode_plus(
         review,
@@ -139,9 +153,6 @@ def predict_snippet(review, aspect, model, tokenizer, max_len=512):
 
     input_ids = inputs['input_ids'].to(device)
     attention_mask = inputs['attention_mask'].to(device)
-
-    # Move model to the correct device
-    model.to(device)
 
     # Make predictions
     with torch.no_grad():
@@ -181,29 +192,31 @@ def predict_snippet(review, aspect, model, tokenizer, max_len=512):
 
 
 
-def get_sentiment_score(snippet: str, aspect: str) -> float:
+# How each part of a film is named when the classifier is asked about it
+ASPECT_WORDS = {'Emotions': 'emotional effect', 'Unique Concept': 'concept'}
+
+def get_sentiment_score(text: str, aspect: str) -> float:
     """
     Description:
-        Determine the sentiment score of a snippet for a specific aspect.
+        Say how good a sentence makes one part of the film sound.
+
+        Up to version 0.3.4 this took `scores[0]` as the positive score. The classifier sorts its
+        answers with the most likely first, so `scores[0]` was the larger score whichever label won,
+        and a clearly bad review came out as a good one. The score is now looked up by its label.
 
     Args:
-        snippet (str): The text snippet related to an aspect.
+        text (str): The sentence that talks about the aspect.
         aspect (str): The aspect being analyzed.
 
     Return:
-        float: The sentiment score scaled between 0 and 10.
+        float: The sentiment score, from 0 (bad) to 10 (good).
     """
-    positive_label = f"{aspect} positive"
-    negative_label = f"{aspect} negative"
-    sentiment_result = sentiment_classifier(snippet, [positive_label, negative_label])
-    positive_score = sentiment_result['scores'][0]
-    negative_score = sentiment_result['scores'][1]
-    scaled_score = ((positive_score - negative_score + 1) / 2) * 10  # Already scaled to 0-10
+    word = ASPECT_WORDS.get(aspect, aspect.lower())
+    good, bad = f"The {word} of the film is good.", f"The {word} of the film is bad."
+    result = load_sentiment_classifier()(text, [good, bad], hypothesis_template="{}")
+    return max(0.0, min(10.0, dict(zip(result['labels'], result['scores']))[good] * 10))
 
-    # Ensure the sentiment score does not exceed 10
-    return max(0, min(10, scaled_score))
-
-def compute_overall_rating(predictions: np.ndarray, weights: Dict[str, float]) -> float:
+def compute_overall_rating(predictions: np.ndarray, weights: Dict[str, float], attributes: List[str] = None) -> float:
     """
     Description:
         Compute the overall rating for an entity by applying weights to the aspect predictions.
@@ -211,6 +224,7 @@ def compute_overall_rating(predictions: np.ndarray, weights: Dict[str, float]) -
     Args:
         predictions (np.ndarray): Array of sentiment scores for each aspect.
         weights (Dict[str, float]): A dictionary of weights for each aspect.
+        attributes (List[str], optional): The attribute each prediction belongs to, in order. Defaults to the movie attributes.
 
     Return:
         float: The overall weighted rating.
@@ -221,7 +235,7 @@ def compute_overall_rating(predictions: np.ndarray, weights: Dict[str, float]) -
     for i, pred in enumerate(predictions):
         if pred != 0:
             filtered_predictions.append(pred)
-            filtered_weights.append(weights[label_columns[i]])
+            filtered_weights.append(weights[(attributes or label_columns)[i]])
 
     if not filtered_predictions:
         return 0.0
@@ -230,22 +244,58 @@ def compute_overall_rating(predictions: np.ndarray, weights: Dict[str, float]) -
     total_weight = sum(filtered_weights)
     return max(0, min(10, weighted_sum / total_weight))  # Clamp the overall rating between 0 and 10
 
-def merge_small_snippets(snippets):
+def merge_small_snippets(snippets: List[str], least: int = 5) -> List[str]:
     """
     Description:
-        Merge small snippets that are less than 5 words long.
+        Join snippets of fewer than `least` words to the one after them.
     """
-    merged_snippets = []
-    snippet = ""
-    for i in range(len(snippets)):
-        if len(snippet.split()) < 5:
-            snippet += snippets[i]
+    merged, current = [], ""
+    for snippet in snippets:
+        if len(current.split()) < least:
+            current = f"{current} {snippet}".strip()
         else:
-            merged_snippets.append(snippet)
-            snippet = snippets[i]
-    if snippet:
-        merged_snippets.append(snippet)
-    return merged_snippets
+            merged.append(current)
+            current = snippet
+    if current:
+        merged.append(current)
+    return merged
+
+def read_review(review: str, attributes: List[str]) -> Dict[str, List[float]]:
+    """
+    Description:
+        Find what one review says about each attribute, and score every sentence that talks about it.
+
+        The whole sentence is scored, not only the words the aspect model picked out. Those words are
+        often a fragment such as "the story", which on its own is neither good nor bad.
+
+    Args:
+        review (str): The review text.
+        attributes (List[str]): The attributes to look for.
+
+    Return:
+        Dict[str, List[float]]: The scores (0 to 10) found for each attribute.
+    """
+    model, tokenizer = load_aspect_model()
+    scores = {attribute: [] for attribute in attributes}
+    for sentence in sent_tokenize(clean_text(review)):
+        for aspect in attributes:
+            found = merge_small_snippets(predict_snippet(sentence, aspect, model=model, tokenizer=tokenizer))
+            if found:
+                scores[aspect] += [get_sentiment_score(sentence, aspect)] * len(found)
+    return scores
+
+def review_ratings(scores: Dict[str, List[float]]) -> Dict[str, float]:
+    """One review's rating for each attribute: the average of its scores, or 0 if it says nothing."""
+    return {aspect: float(np.mean(found)) if found else 0.0 for aspect, found in scores.items()}
+
+def average_ratings(per_review: List[Dict[str, float]], attributes: List[str], weights: Dict[str, float]) -> Dict[str, float]:
+    """Average the reviews attribute by attribute, so that a long review counts as much as a short one."""
+    ratings = {}
+    for aspect in attributes:
+        given = [r[aspect] for r in per_review if r[aspect] != 0]
+        ratings[aspect] = float(np.mean(given)) if given else 0.0
+    ratings['LM6'] = compute_overall_rating(np.array([ratings[a] for a in attributes]), weights, attributes)
+    return ratings
 
 def get_rating(reviews: List[str], entity: str, attributes: List[str], entity_data: Dict) -> Dict[str, float]:
     """
@@ -261,34 +311,8 @@ def get_rating(reviews: List[str], entity: str, attributes: List[str], entity_da
     Return:
         Dict[str, float]: A dictionary of sentiment scores for each aspect, including the overall 'LM6' rating.
     """
-    try:
-        all_scores = {attribute: [] for attribute in attributes}
-
-        for review in tqdm(reviews):
-            # Split review into sentences
-            review = clean_text(review)
-            sentences = sent_tokenize(review)
-            for sentence in sentences:
-                for aspect in attributes:
-                    snippets = predict_snippet(sentence, aspect, model=aspect_model, tokenizer=aspect_tokenizer)
-                    snippets = merge_small_snippets(snippets)
-                    for snippet in snippets:
-                        score = get_sentiment_score(snippet, aspect)
-                        all_scores[aspect].append(score)
-
-        probabilities = {attribute: np.mean(scores) if scores else 0.0 for attribute, scores in all_scores.items()}
-
-        overall_rating = compute_overall_rating(
-            np.array([probabilities[attr] for attr in attributes]), 
-            get_weights(entity, entity_data)
-        )
-        probabilities['LM6'] = overall_rating
-
-        return probabilities
-
-    except Exception as e:
-        print(f"Error in getting probabilities: {e}")
-        return {}
+    per_review = [review_ratings(read_review(review, attributes)) for review in tqdm(reviews)]
+    return average_ratings(per_review, attributes, entity_weights(entity, attributes, entity_data))
 
 def update_rating_with_new_review(review: str, current_ratings: Dict[str, float], count: int, entity: str, attributes: List[str], entity_data: Dict) -> Dict[str, float]:
     """
@@ -307,37 +331,15 @@ def update_rating_with_new_review(review: str, current_ratings: Dict[str, float]
     Return:
         Dict[str, float]: The updated ratings for each attribute, including the overall 'LM6' rating.
     """
-    try:
-        review = clean_text(review)
-        sentences = sent_tokenize(review)
-        for sentence in sentences:
-            for aspect in attributes:
-                snippets = predict_snippet(sentence, aspect, model=aspect_model, tokenizer=aspect_tokenizer)
-
-                # if snippets are small length less than 5, merge them
-                snippets = merge_small_snippets(snippets)
-                
-                for snippet in snippets:
-                    score = get_sentiment_score(snippet, aspect)
-                    if current_ratings[aspect] == 0:
-                        # If the previous rating was zero, take the new score directly
-                        current_ratings[aspect] = score
-                    else:
-                        # Use rolling mean update if the previous rating is not zero
-                        current_ratings[aspect] = rolling_mean_update(current_ratings[aspect], score, count)
-                    
-                    # Ensure the updated rating does not exceed 10
-                    current_ratings[aspect] = max(0, min(10, current_ratings[aspect]))
-
-        overall_rating = compute_overall_rating(
-            np.array([current_ratings[attr] for attr in attributes]), 
-            get_weights(entity, entity_data)
-        )
-        current_ratings['LM6'] = overall_rating
-
-        return current_ratings
-
-    except Exception as e:
-        print(f"Error in updating ratings: {e}")
-        return current_ratings
-
+    new = review_ratings(read_review(review, attributes))
+    updated = dict(current_ratings)
+    for aspect in attributes:
+        if new[aspect] == 0:
+            continue  # the review says nothing about this attribute
+        if updated.get(aspect, 0) == 0:
+            updated[aspect] = new[aspect]
+        else:
+            updated[aspect] = rolling_mean_update(updated[aspect], new[aspect], count)
+    updated['LM6'] = compute_overall_rating(
+        np.array([updated.get(a, 0) for a in attributes]), entity_weights(entity, attributes, entity_data), attributes)
+    return updated
