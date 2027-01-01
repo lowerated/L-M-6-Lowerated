@@ -60,11 +60,13 @@ def build_questions(attributes: List[str]) -> Dict[str, dict]:
         'five': dict(type='score', criteria=FIVE_STARS,
                      instructions='How many stars out of five would this critic give the film?' + _NOTE),
     }
-    for attribute in attributes:
-        part = PARTS.get(attribute, f'the {attribute.lower()}')
-        questions[f'has {attribute}'] = dict(type='noul', instructions=f'The review gives an opinion on {part} of the film.')
-        questions[f'how {attribute}'] = dict(type='score', criteria=PART_LEVELS,
-                                             instructions=f'How good does the critic think {part} of the film is?')
+    # The long questions first and the short ones last: the model takes eight at a time, padded to the longest.
+    part = {a: PARTS.get(a, f'the {a.lower()}') for a in attributes}
+    for a in attributes:
+        questions[f'how {a}'] = dict(type='score', criteria=PART_LEVELS,
+                                     instructions=f'How good does the critic think {part[a]} of the film is?')
+    for a in attributes:
+        questions[f'has {a}'] = dict(type='noul', instructions=f'The review gives an opinion on {part[a]} of the film.')
     return questions
 
 
@@ -83,7 +85,41 @@ def load_engine():
         from strands_decider.decision import load_decision_engine
     except ImportError as error:
         raise ImportError('The decision model needs Python 3.11 or newer and: pip install "lowerated[decider]"') from error
-    return load_decision_engine(MODEL, device=device, dtype=None if device == 'cpu' else 'bfloat16', max_batch=8)
+    engine = load_decision_engine(MODEL, device=device, dtype=None if device == 'cpu' else 'bfloat16', max_batch=8)
+    if device == 'mps':
+        _free_gpu_memory(engine)
+    return engine
+
+
+def _free_gpu_memory(engine) -> None:
+    """Halve the memory the model needs on a Mac. Almost half of it is one table that is only looked up by word, never
+    multiplied, so it can stay in the file on disk and be read from there. The answers are the same."""
+    import glob
+    import os
+    import torch
+    from safetensors import safe_open
+    from strands_decider.decision import checkpoint_dir
+    model = engine.backend.model.model
+    table = getattr(model.language_model, 'embed_tokens_per_layer', None)
+    if table is None:
+        return
+    for path in glob.glob(os.path.join(checkpoint_dir(MODEL, None), '*.safetensors')):
+        with safe_open(path, 'pt') as file:
+            name = 'model.language_model.embed_tokens_per_layer.weight'
+            if name not in file.keys():
+                continue
+            weight = file.get_tensor(name)
+        if weight.dtype != table.weight.dtype or weight.shape != table.weight.shape:
+            return
+        gpu = table.weight.device
+        table.weight = torch.nn.Parameter(weight, requires_grad=False)
+        table.embed_scale = table.embed_scale.to('cpu')
+        table.register_forward_pre_hook(lambda module, args: (args[0].to('cpu'),) + args[1:])
+        table.register_forward_hook(lambda module, args, output: output.to(gpu))
+        if getattr(model, 'vision_tower', None) is not None:
+            model.vision_tower.to('cpu')    # reviews have no pictures
+        torch.mps.empty_cache()
+        return
 
 
 def is_installed() -> bool:
